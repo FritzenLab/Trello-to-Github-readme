@@ -16,7 +16,7 @@ This section is where one can describe the project, giving details that are wort
 
 You can add pictures and even the Github link here.
 
-![schematic-diagram.png](schematic-diagram.png)
+![schematic-diagram.png](schematic-diagram/schematic-diagram.png)
 
 ## Firmware
 

@@ -218,6 +218,17 @@ function parseCard(desc){
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions
 const TRELLO_FILE = /\]\((https:\/\/(?:api\.)?trello\.com\/1\/cards\/\w+\/attachments\/(\w+)\/(?:previews\/\w+\/)?download\/((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\)/g;
 
+// Subfolder chosen for each attachment, remembered between sessions ("" = main folder).
+// https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
+const getFolder = id => { try { return localStorage.getItem("folder:" + id) || ""; } catch { return ""; } };
+
+// Encodes each folder name (spaces -> %20) and keeps "/" as the separator.
+// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent
+function pathFor(id, name){
+  const parts = getFolder(id).split(/[\\/]+/).map(p => p.trim()).filter(Boolean);
+  return [...parts.map(encodeURIComponent), name].join("/");
+}
+
 function localizeLinks(md){
   // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map
   const files = new Map(), used = new Set();
@@ -236,19 +247,23 @@ function localizeLinks(md){
       used.add(name.toLowerCase());
       files.set(id, { name, url: original?.url || url.replace(/\/previews\/\w+/, "") });
     }
-    return `](${files.get(id).name})`;
+    return `](${pathFor(id, files.get(id).name)})`;
   });
+  // One download link and one subfolder box per file.
   // https://developer.mozilla.org/en-US/docs/Web/API/Element/replaceChildren
-  $("files").replaceChildren(...[...files.values()].map(f => {
+  $("files").replaceChildren(...[...files].map(([id, f]) => {
     const li = document.createElement("li");
-    // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/decodeURIComponent
-    li.append(Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) }));
+    const link = Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) });
+    const box = Object.assign(document.createElement("input"), { value: getFolder(id), placeholder: "Subfolder (empty = main folder)" });
+    // "change" fires on Enter or when the field loses focus.
+    // https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/change_event
+    box.onchange = () => { try { localStorage.setItem("folder:" + id, box.value); } catch {} refresh(); };
+    li.append(link, box);
     return li;
   }));
-  // Also rename leftover ".webp" alt text, only for the files handled above.
-  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set
-  const names = new Set([...files.values()].map(f => f.name));
-  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, name) => names.has(name) ? `[${decodeURIComponent(name)}](${name})` : m);
+  // Rename leftover ".webp" alt text, only for the files handled above.
+  const names = new Map([...files].map(([id, f]) => [pathFor(id, f.name), f.name]));
+  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, path) => names.has(path) ? `[${decodeURIComponent(names.get(path))}](${path})` : m);
 }
 /* ---------- building the README ---------- */
 function buildReadme(){
