@@ -73,7 +73,7 @@ a{color:var(--accent)}
 <section>
   <div class="head"><h2 id="cardTitle">No card selected</h2><a id="cardLink" href="#" target="_blank" rel="noopener" hidden>Open in Trello</a></div>
   <div class="opts">
-    <label><input type="checkbox" id="keepEmpty"> Keep empty required sections as TODO</label>
+    <label><input type="checkbox" id="keepEmpty" checked> Keep empty required sections as TODO</label>
     <label><input type="checkbox" id="footer" checked> Add License and Author footer</label>
   </div>
   <textarea id="out" spellcheck="false" placeholder="The README.md appears here after you pick a card."></textarea>
@@ -98,7 +98,13 @@ const SECTIONS = [
   { name: "References" },
 ];
 // Everything from this heading to the end of the card text is never read.
+// Accepted forms (any case): Details  Details:  Details;  ## Details  **Details:**  Details: text on the same line
 const STOP_HEADING = "Details";
+const STOP_RE = new RegExp("^" + STOP_HEADING + "(?:\\*\\*|__|\\*|_)?\\s*(?:[:;.\\-–—]|$)", "i");
+function isStopLine(line){
+  const s = line.trim().replace(/^#{1,6}\s+/, "").replace(/^(\*\*|__|\*|_)/, "").trim();
+  return STOP_RE.test(s);
+}
 // Fixed text appended at the end of every README (taken from your Pomodoro example).
 const FOOTER_MD = `---
 
@@ -106,12 +112,12 @@ const FOOTER_MD = `---
 
 This project is provided for educational and personal use.
 
-If you use or adapt it, a reference is always appreciated 🙂
+If you use or adapt it, a reference is always appreciated.
 
 ## Author
 
-**Clóvis Fritzen**
-[FritzenLab.net](https://fritzenlab.net)`;
+**Clovis Fritzen**
+[LinkedIn](https://www.linkedin.com/in/clovis-fritzen-5a841220/)`;
 
 const $ = id => document.getElementById(id);
 const API = "https://api.trello.com/1";
@@ -184,7 +190,7 @@ const norm = s => s.toLowerCase().replace(/\s+/g, " ").trim();
 function headingKey(line){
   let s = line.trim().replace(/^#{1,6}\s+/, "");
   for (let i = 0; i < 2; i++) {
-    s = s.replace(/:\s*$/, "");
+    s = s.replace(/[:;]\s*$/, "");
     s = s.replace(/^(\*\*|__|\*|_)(.+)\1$/, "$2").trim();
   }
   return norm(s);
@@ -204,8 +210,8 @@ function parseCard(desc){
     const fence = /^\s*(```|~~~)/.test(line);
     // Headings inside code blocks (for example in the Firmware section) are not treated as headings.
     if (!inFence && !fence) {
+      if (isStopLine(line)) { stopped = true; break; }
       const key = headingKey(line);
-      if (key === norm(STOP_HEADING)) { stopped = true; break; }
       if (LOOKUP.has(key)) { current = LOOKUP.get(key); seen[current]++; continue; }
     }
     if (fence) inFence = !inFence;
@@ -217,17 +223,6 @@ function parseCard(desc){
 // Captures the URL, attachment id and file name; also drops the link title.
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions
 const TRELLO_FILE = /\]\((https:\/\/(?:api\.)?trello\.com\/1\/cards\/\w+\/attachments\/(\w+)\/(?:previews\/\w+\/)?download\/((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\)/g;
-
-// Subfolder chosen for each attachment, remembered between sessions ("" = main folder).
-// https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
-const getFolder = id => { try { return localStorage.getItem("folder:" + id) || ""; } catch { return ""; } };
-
-// Encodes each folder name (spaces -> %20) and keeps "/" as the separator.
-// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent
-function pathFor(id, name){
-  const parts = getFolder(id).split(/[\\/]+/).map(p => p.trim()).filter(Boolean);
-  return [...parts.map(encodeURIComponent), name].join("/");
-}
 
 function localizeLinks(md){
   // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map
@@ -247,23 +242,19 @@ function localizeLinks(md){
       used.add(name.toLowerCase());
       files.set(id, { name, url: original?.url || url.replace(/\/previews\/\w+/, "") });
     }
-    return `](${pathFor(id, files.get(id).name)})`;
+    return `](${files.get(id).name})`;
   });
-  // One download link and one subfolder box per file.
   // https://developer.mozilla.org/en-US/docs/Web/API/Element/replaceChildren
-  $("files").replaceChildren(...[...files].map(([id, f]) => {
+  $("files").replaceChildren(...[...files.values()].map(f => {
     const li = document.createElement("li");
-    const link = Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) });
-    const box = Object.assign(document.createElement("input"), { value: getFolder(id), placeholder: "Subfolder (empty = main folder)" });
-    // "change" fires on Enter or when the field loses focus.
-    // https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/change_event
-    box.onchange = () => { try { localStorage.setItem("folder:" + id, box.value); } catch {} refresh(); };
-    li.append(link, box);
+    // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/decodeURIComponent
+    li.append(Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) }));
     return li;
   }));
-  // Rename leftover ".webp" alt text, only for the files handled above.
-  const names = new Map([...files].map(([id, f]) => [pathFor(id, f.name), f.name]));
-  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, path) => names.has(path) ? `[${decodeURIComponent(names.get(path))}](${path})` : m);
+  // Also rename leftover ".webp" alt text, only for the files handled above.
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set
+  const names = new Set([...files.values()].map(f => f.name));
+  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, name) => names.has(name) ? `[${decodeURIComponent(name)}](${name})` : m);
 }
 /* ---------- building the README ---------- */
 function buildReadme(){
