@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trello card to README.md</title>
+<style>
+:root{--bg:#f3f5f2;--panel:#fff;--ink:#17211c;--muted:#58655f;--line:#cfd8d2;--accent:#1e5b45;--on-accent:#fff;--warn:#8a4b12;--bad:#a02a2a}
+@media (prefers-color-scheme:dark){:root{--bg:#111716;--panel:#1a2320;--ink:#e6ece8;--muted:#9aa8a1;--line:#2e3b36;--accent:#5fbf97;--on-accent:#0d1411;--warn:#e0a35c;--bad:#ef8a8a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{display:grid;grid-template-columns:minmax(280px,360px) 1fr;gap:20px;max-width:1200px;margin:0 auto;padding:20px}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+h1{font-size:1.25rem;margin:0 0 12px}
+h2{font-size:1rem;margin:0 0 8px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin-bottom:14px}
+label{display:block;font-weight:600;margin:6px 0 2px}
+.opts label{font-weight:400;display:flex;gap:8px;align-items:center;margin:2px 0}
+input[type=text],input[type=password],input:not([type]),textarea{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);font:inherit}
+textarea{font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;min-height:62vh;resize:vertical}
+button{padding:7px 12px;border:1px solid var(--accent);border-radius:4px;background:var(--accent);color:var(--on-accent);font:inherit;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
+.row input{flex:1;min-width:0}
+ul{list-style:none;margin:0;padding:0}
+#results button{width:100%;text-align:left;background:transparent;color:var(--ink);border-color:var(--line);margin-bottom:6px;font-weight:400}
+#results small{display:block;color:var(--muted)}
+#status li,#notes li{padding:2px 0}
+.ok{color:var(--accent)}.bad{color:var(--bad)}.warn{color:var(--warn)}.muted{color:var(--muted)}
+#notes{margin-top:8px;color:var(--muted);font-size:.9em}
+.hint{color:var(--muted);font-size:.9em;margin:6px 0}
+.head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<aside>
+  <h1>Trello card to README.md</h1>
+
+  <details id="cred" class="box">
+    <summary>Trello credentials</summary>
+    <label for="key">API key</label>
+    <input id="key" autocomplete="off">
+    <label for="token">Token (read-only)</label>
+    <input id="token" type="password" autocomplete="off">
+    <p class="hint">
+      <a href="https://trello.com/power-ups/admin" target="_blank" rel="noopener">Get an API key</a><br>
+      <a id="tokenLink" href="#" target="_blank" rel="noopener">Get a token for this key</a>
+    </p>
+    <div class="row"><button id="save">Save in this browser</button><button id="forget" class="ghost">Forget</button></div>
+  </details>
+  <section class="box">
+    <h2>Files to save next to README.md</h2>
+    <ul id="files"></ul>
+  </section>
+  <section class="box">
+    <label for="q">Search cards</label>
+    <div class="row"><input id="q" placeholder="Project name"><button id="go">Search</button></div>
+    <ul id="results"></ul>
+  </section>
+
+  <section class="box">
+    <h2>Sections found in the card</h2>
+    <ul id="status"></ul>
+    <ul id="notes"></ul>
+  </section>  
+  <p id="msg" role="status"></p>
+</aside>
+
+<section>
+  <div class="head"><h2 id="cardTitle">No card selected</h2><a id="cardLink" href="#" target="_blank" rel="noopener" hidden>Open in Trello</a></div>
+  <div class="opts">
+    <label><input type="checkbox" id="keepEmpty"> Keep empty required sections as TODO</label>
+    <label><input type="checkbox" id="footer" checked> Add License and Author footer</label>
+  </div>
+  <textarea id="out" spellcheck="false" placeholder="The README.md appears here after you pick a card."></textarea>
+  <div class="row"><button id="reload" disabled>Reload card</button><button id="copy">Copy</button><button id="dl">Download README.md</button></div>
+  <p class="hint">Changing an option rebuilds the text and discards manual edits.</p>
+</section>
+</main>
+
+<script>
+/* ---------- EDIT HERE: sections, in README order ----------
+   name     = the heading line as you write it in the card ("Firmware" or "Firmware:" or "## Firmware")
+   title    = heading used in the README (defaults to name)
+   optional = true -> omitted from the README when empty                                  */
+const SECTIONS = [
+  { name: "Project description" },
+  { name: "Necessary materials and software" },
+  { name: "Schematic diagram and assembly" },
+  { name: "Firmware" },
+  { name: "Software (optional)", title: "Software", optional: true },
+  { name: "Building details" },
+  { name: "Testing details" },
+  { name: "References" },
+];
+// Everything from this heading to the end of the card text is never read.
+const STOP_HEADING = "Details";
+// Fixed text appended at the end of every README (taken from your Pomodoro example).
+const FOOTER_MD = `---
+
+## License
+
+This project is provided for educational and personal use.
+
+If you use or adapt it, a reference is always appreciated 🙂
+
+## Author
+
+**Clóvis Fritzen**
+[FritzenLab.net](https://fritzenlab.net)`;
+
+const $ = id => document.getElementById(id);
+const API = "https://api.trello.com/1";
+let card = null, parsed = null;
+
+/* ---------- credentials ---------- */
+// https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
+function loadCreds(){
+  try { $("key").value = localStorage.getItem("trelloKey") || ""; $("token").value = localStorage.getItem("trelloToken") || ""; } catch {}
+  $("cred").open = !($("key").value && $("token").value);
+  updateTokenLink();
+}
+// Token page for a read-only token that never expires.
+// https://developer.atlassian.com/cloud/trello/guides/rest-api/authorization/#authorizing-a-client
+function updateTokenLink(){
+  $("tokenLink").href = "https://trello.com/1/authorize?expiration=never&scope=read&response_type=token&name=README%20generator&key=" + encodeURIComponent($("key").value.trim());
+}
+$("key").addEventListener("input", updateTokenLink);
+$("save").onclick = () => { try { localStorage.setItem("trelloKey", $("key").value.trim()); localStorage.setItem("trelloToken", $("token").value.trim()); setMsg("Credentials saved in this browser."); } catch { setMsg("This browser blocked local storage.", true); } };
+$("forget").onclick = () => { try { localStorage.removeItem("trelloKey"); localStorage.removeItem("trelloToken"); } catch {} $("key").value = $("token").value = ""; updateTokenLink(); setMsg("Credentials removed."); };
+
+/* ---------- Trello API ---------- */
+async function trello(path, params = {}){
+  const key = $("key").value.trim(), token = $("token").value.trim();
+  if (!key || !token) throw new Error("Add your Trello API key and token first.");
+  // https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams
+  const qs = new URLSearchParams({ ...params, key, token });
+  // https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch
+  let res;
+  try { res = await fetch(`${API}${path}?${qs}`); }
+  catch { throw new Error("Could not reach Trello (network problem or request blocked by the browser)."); }
+  if (!res.ok) throw new Error(`Trello answered ${res.status}: ${(await res.text()).slice(0, 120)}`);
+  return res.json();
+}
+
+async function search(){
+  const q = $("q").value.trim(); if (!q) return;
+  setMsg("Searching…"); $("results").innerHTML = "";
+  try {
+    // partial=true matches words that start with what you typed; card_board/card_list add "Board > List" to each result.
+    // https://developer.atlassian.com/cloud/trello/rest/api-group-search/#api-search-get
+    const data = await trello("/search", { query: q, modelTypes: "cards", partial: "true", cards_limit: "20", card_fields: "name,closed", card_board: "true", card_list: "true" });
+    if (!data.cards.length) return setMsg("No cards found for that search.", true);
+    for (const c of data.cards) {
+      const b = document.createElement("button"), s = document.createElement("small");
+      b.textContent = c.name + (c.closed ? " (archived)" : "");
+      s.textContent = [c.board?.name, c.list?.name].filter(Boolean).join(" > ");
+      b.append(s); b.onclick = () => loadCard(c.id);
+      const li = document.createElement("li"); li.append(b); $("results").append(li);
+    }
+    setMsg("");
+  } catch (e) { setMsg(e.message, true); }
+}
+
+async function loadCard(id){
+  setMsg("Loading card…");
+  try {
+    // attachments + attachment_fields also return each file's original name and URL.
+    // https://developer.atlassian.com/cloud/trello/rest/api-group-cards/#api-cards-id-get
+    card = await trello(`/cards/${id}`, { fields: "name,desc,shortUrl", attachments: "true", attachment_fields: "fileName,url" });
+    $("reload").disabled = false; refresh(); setMsg("");
+  } catch (e) { setMsg(e.message, true); }
+}
+
+/* ---------- parsing the card text ---------- */
+const norm = s => s.toLowerCase().replace(/\s+/g, " ").trim();
+
+// Turns "## Firmware", "**Firmware**", "Firmware:" or "**Firmware:**" into "firmware".
+// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions
+function headingKey(line){
+  let s = line.trim().replace(/^#{1,6}\s+/, "");
+  for (let i = 0; i < 2; i++) {
+    s = s.replace(/:\s*$/, "");
+    s = s.replace(/^(\*\*|__|\*|_)(.+)\1$/, "$2").trim();
+  }
+  return norm(s);
+}
+
+// Lookup accepts the name with or without "(optional)".
+const LOOKUP = new Map();
+SECTIONS.forEach((sec, i) => {
+  LOOKUP.set(norm(sec.name), i);
+  LOOKUP.set(norm(sec.name.replace(/\s*\(optional\)\s*$/i, "")), i);
+});
+
+function parseCard(desc){
+  const chunks = SECTIONS.map(() => []), seen = SECTIONS.map(() => 0), preamble = [];
+  let current = -1, inFence = false, stopped = false;
+  for (const line of desc.split(/\r?\n/)) {
+    const fence = /^\s*(```|~~~)/.test(line);
+    // Headings inside code blocks (for example in the Firmware section) are not treated as headings.
+    if (!inFence && !fence) {
+      const key = headingKey(line);
+      if (key === norm(STOP_HEADING)) { stopped = true; break; }
+      if (LOOKUP.has(key)) { current = LOOKUP.get(key); seen[current]++; continue; }
+    }
+    if (fence) inFence = !inFence;
+    (current < 0 ? preamble : chunks[current]).push(line);
+  }
+  return { text: chunks.map(c => c.join("\n").trim()), seen, stopped, hasPreamble: preamble.join("").trim() !== "" };
+}
+/* ---------- Trello attachment links -> files in the repo main folder ---------- */
+// Captures the URL, attachment id and file name; also drops the link title.
+// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions
+const TRELLO_FILE = /\]\((https:\/\/(?:api\.)?trello\.com\/1\/cards\/\w+\/attachments\/(\w+)\/(?:previews\/\w+\/)?download\/((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\)/g;
+
+function localizeLinks(md){
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map
+  const files = new Map(), used = new Set();
+  // A bare file name is a relative link to the README's own folder.
+  // https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes#relative-links-and-image-paths-in-markdown-files
+  // Replacer function: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/replace
+  const out = md.replace(TRELLO_FILE, (match, url, id, file) => {
+    if (!files.has(id)) {
+      // Attachment object (id, fileName, url): https://developer.atlassian.com/cloud/trello/guides/rest-api/object-definitions/
+      const original = card.attachments?.find(a => a.id === id);
+      // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent
+      const base = original?.fileName ? encodeURIComponent(original.fileName) : file;
+      // Different attachments with the same name get -2, -3...
+      let name = base;
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = base.replace(/(\.[^.]*)?$/, `-${n}$1`);
+      used.add(name.toLowerCase());
+      files.set(id, { name, url: original?.url || url.replace(/\/previews\/\w+/, "") });
+    }
+    return `](${files.get(id).name})`;
+  });
+  // https://developer.mozilla.org/en-US/docs/Web/API/Element/replaceChildren
+  $("files").replaceChildren(...[...files.values()].map(f => {
+    const li = document.createElement("li");
+    // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/decodeURIComponent
+    li.append(Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) }));
+    return li;
+  }));
+  // Also rename leftover ".webp" alt text, only for the files handled above.
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set
+  const names = new Set([...files.values()].map(f => f.name));
+  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, name) => names.has(name) ? `[${decodeURIComponent(name)}](${name})` : m);
+}
+/* ---------- building the README ---------- */
+function buildReadme(){
+  const keepEmpty = $("keepEmpty").checked;
+  const parts = [`# ${card.name}`];
+  SECTIONS.forEach((sec, i) => {
+    const body = parsed.text[i];
+    if (!body && (sec.optional || !keepEmpty)) return;
+    parts.push(`## ${sec.title || sec.name}\n\n${body || "_TODO_"}`);
+  });
+  if ($("footer").checked) parts.push(FOOTER_MD);
+    return localizeLinks(parts.join("\n\n") + "\n");
+}
+
+function renderStatus(){
+  const ul = $("status"); ul.innerHTML = "";
+  SECTIONS.forEach((sec, i) => {
+    let mark, cls, note;
+    if (!parsed.seen[i]) { mark = sec.optional ? "–" : "✗"; cls = sec.optional ? "muted" : "bad"; note = sec.optional ? "not in card (optional)" : "missing"; }
+    else if (!parsed.text[i]) { mark = "!"; cls = "warn"; note = "heading found, no text"; }
+    else { mark = "✓"; cls = "ok"; note = parsed.text[i].split("\n").length + " lines"; }
+    const li = document.createElement("li"); li.className = cls;
+    li.textContent = `${mark} ${sec.name}: ${note}`; ul.append(li);
+  });
+  const notes = [];
+  if (parsed.hasPreamble) notes.push("Text above the first section heading was ignored.");
+  notes.push(parsed.stopped ? `Everything from "${STOP_HEADING}:" onward was ignored.` : `No "${STOP_HEADING}:" line found in the card.`);
+  parsed.seen.forEach((n, i) => { if (n > 1) notes.push(`"${SECTIONS[i].name}" appears ${n} times; the texts were merged.`); });
+  $("notes").innerHTML = ""; notes.forEach(t => { const li = document.createElement("li"); li.textContent = t; $("notes").append(li); });
+}
+
+function refresh(){
+  if (!card) return;
+  parsed = parseCard(card.desc || "");
+  renderStatus();
+  $("out").value = buildReadme();
+  $("cardTitle").textContent = card.name;
+  $("cardLink").href = card.shortUrl; $("cardLink").hidden = false;
+}
+
+/* ---------- output actions ---------- */
+function setMsg(t, bad){ const m = $("msg"); m.textContent = t; m.className = bad ? "bad" : "muted"; }
+
+$("copy").onclick = async () => {
+  const out = $("out");
+  // https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText
+  try { await navigator.clipboard.writeText(out.value); }
+  // Fallback for browsers that block the Clipboard API on local files: https://developer.mozilla.org/en-US/docs/Web/API/Document/execCommand
+  catch { out.select(); document.execCommand("copy"); }
+  setMsg("Copied.");
+};
+$("dl").onclick = () => {
+  // https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static
+  const url = URL.createObjectURL(new Blob([$("out").value], { type: "text/markdown;charset=utf-8" }));
+  // The download attribute makes the link save a file instead of navigating: https://developer.mozilla.org/en-US/docs/Web/HTML/Element/a#download
+  const a = Object.assign(document.createElement("a"), { href: url, download: "README.md" });
+  a.click(); URL.revokeObjectURL(url);
+};
+
+$("go").onclick = search;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+$("reload").onclick = () => card && loadCard(card.id);
+$("keepEmpty").onchange = $("footer").onchange = refresh;
+loadCreds();
+</script>
+</body>
+</html>

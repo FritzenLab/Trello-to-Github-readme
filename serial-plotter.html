@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serial Plotter</title>
+<style>
+  :root{--bg:#eef2f5;--panel:#fff;--ink:#1b2a38;--mute:#5d6d7c;--line:#d3dce4;--focus:#0072b2}
+  *{box-sizing:border-box}
+  body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);
+       font:14px/1.4 "Segoe UI",system-ui,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px 16px;
+         background:var(--panel);border-bottom:1px solid var(--line)}
+  h1{margin:0 6px 0 0;font-size:16px;font-weight:650}
+  label{display:flex;gap:6px;align-items:center;color:var(--mute)}
+  input,select,button{font:inherit;color:var(--ink)}
+  input[type=number],select{padding:4px 6px;border:1px solid var(--line);border-radius:4px;background:#fff}
+  input[type=number]{width:96px}
+  button{padding:5px 12px;border:1px solid var(--ink);border-radius:4px;background:var(--panel);cursor:pointer}
+  button:hover,button.on{background:var(--ink);color:#fff}
+  button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  #warn{display:none;margin:12px 16px 0;padding:10px 12px;border:1px solid #d55e00;border-radius:6px;background:#fff4ec}
+  main{flex:1;min-height:200px;margin:12px 16px 0}
+  canvas{display:block;width:100%;height:100%;background:#fff;border:1px solid var(--line);border-radius:6px}
+  #chans{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;padding:12px 16px 16px}
+  .ch{display:flex;flex-direction:column;gap:6px;padding:8px 10px;background:var(--panel);
+      border:1px solid var(--line);border-left:6px solid var(--c);border-radius:6px}
+  .row{display:flex;gap:6px;align-items:center;justify-content:space-between}
+  .ch label{color:var(--ink);font-weight:600}
+  .val{font:13px Consolas,"Cascadia Mono",monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .st{color:var(--mute);font-size:12px;min-height:17px}
+  /* https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-columns */
+  .streams{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+  .sx{display:flex;gap:4px;align-items:center;min-width:0}
+  .sx svg{flex:none}
+  .sx input[type=text]{flex:1;min-width:0;padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:#fff}
+</style>
+</head>
+<body>
+<header>
+  <h1>Serial Plotter</h1>
+  <label>X axis
+  <select id="xmode"><option value="time">Time (ms)</option><option value="samples">Samples</option></select>
+  </label>
+  <label>Window (0 = all) <input id="win" type="number" min="0" step="10" value="0"> <span id="winUnit">ms</span></label>
+  <button id="pause">Pause</button>
+  <button id="clearAll">Clear all</button>
+  <button id="csv">Export CSV</button>
+</header>
+<div id="warn">This browser has no Web Serial support. Open this file in Chrome or Edge on a computer.</div>
+<main><canvas id="cv"></canvas></main>
+<div id="chans"></div>
+
+<script>
+"use strict";
+const COLORS = ["#0072b2", "#d55e00", "#009e73", "#cc79a7"];
+const DASH = [[], [6, 3], [2, 3], [8, 3, 2, 3]];   // extra values on the same line use other dash styles
+const MAX_KEEP = 200000;                            // rows kept per port; the oldest are dropped beyond this
+const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 2000000];
+
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const winEl = document.getElementById("win");
+const xmodeEl = document.getElementById("xmode"), winUnit = document.getElementById("winUnit");
+const timeMode = () => xmodeEl.value === "time";
+const scale = c => (timeMode() ? c.ms : 1);       // x units per sample for a port
+xmodeEl.addEventListener("change", () => { winUnit.textContent = timeMode() ? "ms" : "samples"; dirty = true; });
+let dirty = true, paused = false;
+
+// https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API
+if (!("serial" in navigator)) document.getElementById("warn").style.display = "block";
+
+/* ---------- channels (one per serial port) ---------- */
+const chans = [0, 1, 2, 3].map(i => ({
+  i, port: null, reader: null, keep: false,
+  rows: [],   // each row = numbers parsed from one line
+  start: 0,   // sample index of rows[0] (grows when old rows are dropped)
+  nf: 0,      // widest row seen (number of lines drawn for this port)
+  show: true, last: null, ms: 1, names: ["s1", "s2", "s3", "s4"], sShow: [true, true, true, true], drops: 0
+}));
+
+const host = document.getElementById("chans");
+chans.forEach(ch => {
+  const el = document.createElement("section");
+  el.className = "ch";
+  el.style.setProperty("--c", COLORS[ch.i]);
+  el.innerHTML = `
+    <div class="row"><label><input type="checkbox" checked> Port ${ch.i + 1}</label><span class="val">no data</span></div>
+    <div class="row">
+      <select aria-label="Baud rate for port ${ch.i + 1}">${BAUDS.map(b => `<option${b === 115200 ? " selected" : ""}>${b}</option>`).join("")}</select>
+      <button class="conn">Connect</button><button class="clr">Clear</button>
+    </div>
+        <!-- stroke-dasharray gives each stream its own line style: -->
+    <!-- https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/stroke-dasharray -->
+    <div class="streams">${[0, 1, 2, 3].map(k => `
+      <div class="sx">
+        <input type="checkbox" checked aria-label="Show stream ${k + 1} of port ${ch.i + 1}">
+        <svg width="22" height="8" aria-hidden="true"><line x1="0" y1="4" x2="22" y2="4" stroke="var(--c)" stroke-width="2" stroke-dasharray="${DASH[k].join(" ") || "none"}"/></svg>
+        <input type="text" value="s${k + 1}" aria-label="Name of stream ${k + 1} of port ${ch.i + 1}">
+      </div>`).join("")}</div>
+    <div class="row"><label>ms per sample
+     <!-- step="any" allows decimals like 0.5 -->
+     <!-- https://developer.mozilla.org/en-US/docs/Web/HTML/Attributes/step -->
+     <input class="ms" type="number" min="0.001" step="any" value="1"></label></div>
+    <div class="st">Not connected</div>`;
+  host.appendChild(el);
+  ch.ui = { box: el.querySelector("input"), val: el.querySelector(".val"), baud: el.querySelector("select"),
+            conn: el.querySelector(".conn"), st: el.querySelector(".st") };
+  ch.ui.box.onchange = () => { ch.show = ch.ui.box.checked; dirty = true; };
+  ch.ui.ms = el.querySelector(".ms");
+  ch.ui.ms.oninput = () => { ch.ms = Math.max(0.001, +ch.ui.ms.value || 1); dirty = true; };
+  el.querySelectorAll(".sx").forEach((sx, k) => {
+    sx.querySelector("input[type=checkbox]").onchange = e => { ch.sShow[k] = e.target.checked; dirty = true; };
+    // commas and quotes are removed so the name can't break the CSV header
+    sx.querySelector("input[type=text]").oninput = e => { ch.names[k] = e.target.value.replace(/[",\n]/g, "").trim() || "s" + (k + 1); };
+  });
+  ch.ui.conn.onclick = () => (ch.keep ? disconnect(ch) : connect(ch));
+  el.querySelector(".clr").onclick = () => { clearCh(ch); dirty = true; };
+});
+
+function status(ch, text) { ch.ui.st.textContent = text; }
+function clearCh(ch) { ch.rows = []; ch.start = 0; ch.nf = 0; ch.last = null; }
+
+/* ---------- Web Serial ---------- */
+async function connect(ch) {
+  try {
+    // https://developer.mozilla.org/en-US/docs/Web/API/Serial/requestPort
+    ch.port = await navigator.serial.requestPort();
+    // https://developer.mozilla.org/en-US/docs/Web/API/SerialPort/open
+    await ch.port.open({ baudRate: +ch.ui.baud.value, bufferSize: 262144 });
+  } catch (e) {
+    ch.port = null;
+    if (e.name !== "NotFoundError") status(ch, "Could not open: " + e.message + " (is it already open on another channel?)");
+    return;
+  }
+  ch.keep = true;
+  ch.drops = 0;
+  ch.ui.conn.textContent = "Disconnect"; ch.ui.conn.classList.add("on"); ch.ui.baud.disabled = true;
+  status(ch, "Connected at " + ch.ui.baud.value + " baud");
+  readLoop(ch);
+}
+
+function disconnect(ch) {
+  ch.keep = false;
+  // https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/cancel
+  if (ch.reader) ch.reader.cancel();
+}
+
+async function readLoop(ch) {
+  // https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder
+  const dec = new TextDecoder();
+  let buf = "", msg = "Disconnected";
+  // Errors the port survives: the browser swaps in a fresh stream and we keep reading
+  // https://developer.mozilla.org/en-US/docs/Web/API/SerialPort/readable
+  const RECOVERABLE = ["BufferOverrunError", "FramingError", "ParityError", "BreakError"];
+  try {
+    while (ch.port.readable && ch.keep) {
+      // https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/getReader
+      ch.reader = ch.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await ch.reader.read();
+          if (done) break;
+          // https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/decode
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop();                       // last piece may be an incomplete line
+          lines.forEach(l => handleLine(ch, l.trim()));
+        }
+      } catch (e) {
+        if (RECOVERABLE.includes(e.name)) {
+          ch.drops++; buf = "";                    // drop the half-received line so it can't corrupt the next one
+          status(ch, `${e.name}: some data was lost (${ch.drops}x), still connected`);
+        } else { msg = "Connection lost: " + e.message; ch.keep = false; }   // fatal, e.g. cable unplugged
+      } finally { ch.reader.releaseLock(); ch.reader = null; }
+    }
+  } catch (e) { msg = "Connection lost: " + e.message; }
+  try {
+    // https://developer.mozilla.org/en-US/docs/Web/API/SerialPort/close
+    await ch.port.close();
+  } catch (e) { /* already closed */ }
+  ch.port = null; ch.keep = false;
+  ch.ui.conn.textContent = "Connect"; ch.ui.conn.classList.remove("on"); ch.ui.baud.disabled = false;
+  status(ch, msg);
+}
+
+// One line = one sample. Numbers separated by comma, space, tab or semicolon each get their own curve.
+// Any line containing text (like the ESP32 boot messages) is ignored.
+function handleLine(ch, line) {
+  if (!line) return;
+  const vals = line.split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (!vals.length || vals.some(v => !Number.isFinite(v))) return;
+    if (vals.length > 4) vals.length = 4;   // up to 4 streams per port; extra columns are ignored
+  ch.rows.push(vals);
+  ch.nf = Math.max(ch.nf, vals.length);
+  ch.last = vals;
+  if (ch.rows.length > MAX_KEEP) { ch.rows.splice(0, 10000); ch.start += 10000; }
+  dirty = true;
+}
+
+/* ---------- drawing ---------- */
+function ticks(a, b, n, minStep = 0) {
+  const raw = (b - a) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  const s = Math.max((f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p, minStep), out = [];
+  for (let v = Math.ceil(a / s) * s; v <= b + s * 1e-9; v += s) out.push(+v.toFixed(10));
+  return out;
+}
+
+function drawSeries(ch, k, i0, i1, X, Y, pw) {
+  ctx.beginPath();
+  const n = i1 - i0 + 1;
+  if (n <= pw * 2) {                                 // few points: draw every one
+    let pen = false;
+    for (let i = i0; i <= i1; i++) {
+      const v = ch.rows[i][k];
+      if (v === undefined) { pen = false; continue; }
+      pen ? ctx.lineTo(X(ch.start + i), Y(v)) : ctx.moveTo(X(ch.start + i), Y(v));
+      pen = true;
+    }
+  } else {                                           // many points: one min-max bar per pixel column
+    const st = n / pw;
+    for (let p = 0; p < pw; p++) {
+      const a = i0 + Math.floor(p * st), b = Math.min(i1, i0 + Math.floor((p + 1) * st));
+      let lo = Infinity, hi = -Infinity;
+      for (let i = a; i <= b; i++) { const v = ch.rows[i][k]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (lo <= hi) { const x = X(ch.start + a); ctx.moveTo(x, Y(lo)); ctx.lineTo(x, Y(hi)); }
+    }
+  }
+  ctx.stroke();
+}
+
+function draw() {
+  // https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = '12px "Segoe UI", sans-serif';
+
+  chans.forEach(c => {
+    c.ui.val.textContent = c.last ? `${c.last.join(", ")} (${c.start + c.rows.length} samples)` : "no data";
+  });
+
+  const act = chans.filter(c => c.show && c.rows.length);
+  if (!act.length) {
+    ctx.fillStyle = "#5d6d7c"; ctx.textAlign = "center";
+    ctx.fillText("Connect a port to start plotting", w / 2, h / 2);
+    return;
+  }
+
+  const L = 58, R = 16, T = 14, B = 44, pw = Math.max(1, Math.floor(w - L - R)), ph = h - T - B;
+  const win = Math.max(0, Math.floor(+winEl.value) || 0);
+  // x position of a sample = sample index * ms per sample (time mode) or just the index (samples mode)
+  const last = Math.max(...act.map(c => (c.start + c.rows.length - 1) * scale(c)));
+  const span = timeMode() ? win : win - 1;
+  let xmin, xmax;
+  if (win > 0) { xmax = Math.max(last, span); xmin = xmax - span; }   // fixed window, scrolls when full
+  else { xmin = Math.min(...act.map(c => c.start * scale(c))); xmax = Math.max(last, xmin + 1); }
+
+  // visible row range per port, then the vertical range from those rows
+  const rng = act.map(c => [Math.max(0, Math.ceil(xmin / scale(c) - c.start)), Math.min(c.rows.length - 1, Math.floor(xmax / scale(c) - c.start))]);
+  let lo = Infinity, hi = -Infinity;
+    act.forEach((c, j) => { for (let i = rng[j][0]; i <= rng[j][1]; i++) c.rows[i].forEach((v, k) => { if (!c.sShow[k]) return; if (v < lo) lo = v; if (v > hi) hi = v; }); });
+  if (lo > hi) { lo = 0; hi = 1; }
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+
+  const X = x => L + (x - xmin) / ((xmax - xmin) || 1) * pw;
+  const Y = v => T + ph - (v - lo) / (hi - lo) * ph;
+
+  ctx.lineWidth = 1; ctx.fillStyle = "#5d6d7c"; ctx.strokeStyle = "#e3eaf0";
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ticks(lo, hi, 6).forEach(v => { const y = Math.round(Y(v)) + 0.5; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.fillText(String(v), L - 8, y); });
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  ticks(xmin, xmax, 8, timeMode() ? 0 : 1).forEach(v => { const x = Math.round(X(v)) + 0.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke(); ctx.fillText(String(v), x, T + ph + 8); });
+  ctx.strokeStyle = "#b8c5d0"; ctx.strokeRect(L + 0.5, T + 0.5, pw, ph);
+  ctx.textAlign = "right"; ctx.textBaseline = "top";
+  ctx.fillText(timeMode() ? "time (ms)" : "sample", L + pw, T + ph + 26);
+  // https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/clip
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  ctx.lineWidth = 1.6; ctx.lineJoin = "round";
+  act.forEach((c, j) => {
+    ctx.strokeStyle = COLORS[c.i];
+    const s = scale(c);
+    for (let k = 0; k < c.nf; k++) {
+      // https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/setLineDash
+      ctx.setLineDash(DASH[k % DASH.length]);
+      drawSeries(c, k, rng[j][0], rng[j][1], x => X(x * s), Y, pw);   // x * s turns sample index into ms
+    }
+  });
+  ctx.restore();
+}
+
+// https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame
+(function frame() { if (dirty && !paused) { dirty = false; draw(); } requestAnimationFrame(frame); })();
+window.addEventListener("resize", () => { dirty = true; });
+winEl.addEventListener("input", () => { dirty = true; });
+
+/* ---------- header buttons ---------- */
+const pauseBtn = document.getElementById("pause");
+pauseBtn.onclick = () => {                     // pause freezes the view; data keeps being stored
+  paused = !paused; pauseBtn.textContent = paused ? "Resume" : "Pause";
+  pauseBtn.classList.toggle("on", paused); dirty = true;
+};
+document.getElementById("clearAll").onclick = () => { chans.forEach(clearCh); dirty = true; };
+
+document.getElementById("csv").onclick = () => {
+  const cols = [];                                    // k = -1 marks a port's time column
+  chans.forEach(ch => {
+    if (!ch.rows.length) return;
+    cols.push({ ch, k: -1 });
+    for (let k = 0; k < ch.nf; k++) cols.push({ ch, k });
+  });
+  if (!cols.length) return;
+  const used = chans.filter(c => c.rows.length);
+  const lo = Math.min(...used.map(c => c.start)), hi = Math.max(...used.map(c => c.start + c.rows.length));
+  const out = ["sample," + cols.map(({ ch, k }) => (k < 0 ? `port${ch.i + 1}_ms` : `port${ch.i + 1}_${ch.names[k]}`)).join(",")];
+  for (let x = lo; x < hi; x++) {
+    out.push(x + "," + cols.map(({ ch, k }) => {
+      const r = ch.rows[x - ch.start];
+      if (!r) return "";
+      return k < 0 ? +(x * ch.ms).toFixed(6) : (r[k] !== undefined ? r[k] : "");
+    }).join(","));
+  }
+  // https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([out.join("\n")], { type: "text/csv" }));
+  a.download = "serial-plot.csv"; a.click(); URL.revokeObjectURL(a.href);
+};
+</script>
+</body>
+</html>
