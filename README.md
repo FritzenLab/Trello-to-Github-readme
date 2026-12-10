@@ -14,7 +14,7 @@ This section is where one can describe the project, giving details that are wort
 
 You can add pictures and even the Github link here.
 
-![schematic-diagram.webp](schematic-diagram.webp)
+![schematic-diagram.png](schematic-diagram.png)
 
 ## Firmware
 
@@ -36,7 +36,7 @@ If you use any software (that runs in a computer) like executable Python scripts
 
 You can add pictures here, along with building instructions.
 
-![1727393975414.webp](1727393975414.webp)
+![1727393975414.jpg](1727393975414.jpg)
 
 ## Testing details
 
