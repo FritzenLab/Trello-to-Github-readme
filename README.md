@@ -2,7 +2,9 @@
 
 ## Project description
 
-This section is where one can describe the project, giving details that are worth reading first.
+This section is where one can describe the project, giving details that are worth reading first. Important detail: keep all supporting files (jpg, png, html) in the same folder as this readme.md file.
+
+![supporting-files-location.png](supporting-files-location.png)
 
 ## Necessary materials and software
 
