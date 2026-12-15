@@ -106,12 +106,12 @@ const FOOTER_MD = `---
 
 This project is provided for educational and personal use.
 
-If you use or adapt it, a reference is always appreciated 🙂
+If you use or adapt it, a reference is always appreciated.
 
 ## Author
 
 **Clóvis Fritzen**
-[FritzenLab.net](https://fritzenlab.net)`;
+[Linkedin](https://www.linkedin.com/in/clovis-fritzen-5a841220/)`;
 
 const $ = id => document.getElementById(id);
 const API = "https://api.trello.com/1";
@@ -197,18 +197,33 @@ SECTIONS.forEach((sec, i) => {
   LOOKUP.set(norm(sec.name.replace(/\s*\(optional\)\s*$/i, "")), i);
 });
 
+// RegExp constructor: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/RegExp
+// Matches "Details" alone, or "Details:" followed by anything (with or without ** / _ around it).
+const STOP_LINE = new RegExp("^" + STOP_HEADING + "[\\s*_]*(:|$)", "i");
+
+function isStopLine(line){
+  // \p{Cf} removes invisible format characters; the second replace strips "##", "-", ">", "**", etc.
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Regular_expressions/Unicode_character_class_escape
+  const s = line.replace(/\p{Cf}/gu, "").replace(/^[\s>#*_+\\-]+/, "");
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/test
+  return STOP_LINE.test(s);
+}
+
 function parseCard(desc){
   const chunks = SECTIONS.map(() => []), seen = SECTIONS.map(() => 0), preamble = [];
   let current = -1, inFence = false, stopped = false;
   for (const line of desc.split(/\r?\n/)) {
+    // Checked before the code-fence logic, so an unclosed ``` can't hide the stop line.
+    if (isStopLine(line)) { stopped = true; break; }
     const fence = /^\s*(```|~~~)/.test(line);
     // Headings inside code blocks (for example in the Firmware section) are not treated as headings.
     if (!inFence && !fence) {
       const key = headingKey(line);
-      if (key === norm(STOP_HEADING)) { stopped = true; break; }
       if (LOOKUP.has(key)) { current = LOOKUP.get(key); seen[current]++; continue; }
     }
     if (fence) inFence = !inFence;
+    // Conditional operator picks which array receives the line:
+    // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Conditional_operator
     (current < 0 ? preamble : chunks[current]).push(line);
   }
   return { text: chunks.map(c => c.join("\n").trim()), seen, stopped, hasPreamble: preamble.join("").trim() !== "" };
