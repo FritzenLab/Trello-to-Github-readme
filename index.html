@@ -33,6 +33,10 @@ ul{list-style:none;margin:0;padding:0}
 .hint{color:var(--muted);font-size:.9em;margin:6px 0}
 .head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
 a{color:var(--accent)}
+#files li{padding:6px 0;border-bottom:1px solid var(--line)}
+#files li:last-child{border-bottom:0}
+#files input{margin-top:4px;padding:5px 8px;font-size:.9em}
+#files small{display:block;color:var(--muted);font-size:.85em;margin-top:2px}
 </style>
 </head>
 <body>
@@ -53,7 +57,8 @@ a{color:var(--accent)}
     <div class="row"><button id="save">Save in this browser</button><button id="forget" class="ghost">Forget</button></div>
   </details>
   <section class="box">
-    <h2>Files to save next to README.md</h2>
+    <h2>Files to save in the repo</h2>
+    <p class="hint">Type a subfolder under a file if it goes in one (e.g. <code>schematic-diagram</code>). Leave it empty to save the file next to README.md.</p>
     <ul id="files"></ul>
   </section>
   <section class="box">
@@ -73,7 +78,7 @@ a{color:var(--accent)}
 <section>
   <div class="head"><h2 id="cardTitle">No card selected</h2><a id="cardLink" href="#" target="_blank" rel="noopener" hidden>Open in Trello</a></div>
   <div class="opts">
-    <label><input type="checkbox" id="keepEmpty"> Keep empty required sections as TODO</label>
+    <label><input type="checkbox" id="keepEmpty" checked> Keep empty required sections as TODO</label>
     <label><input type="checkbox" id="footer" checked> Add License and Author footer</label>
   </div>
   <textarea id="out" spellcheck="false" placeholder="The README.md appears here after you pick a card."></textarea>
@@ -98,7 +103,13 @@ const SECTIONS = [
   { name: "References" },
 ];
 // Everything from this heading to the end of the card text is never read.
+// Accepted forms (any case): Details  Details:  Details;  ## Details  **Details:**  Details: text on the same line
 const STOP_HEADING = "Details";
+const STOP_RE = new RegExp("^" + STOP_HEADING + "(?:\\*\\*|__|\\*|_)?\\s*(?:[:;.\\-–—]|$)", "i");
+function isStopLine(line){
+  const s = line.trim().replace(/^#{1,6}\s+/, "").replace(/^(\*\*|__|\*|_)/, "").trim();
+  return STOP_RE.test(s);
+}
 // Fixed text appended at the end of every README (taken from your Pomodoro example).
 const FOOTER_MD = `---
 
@@ -184,7 +195,7 @@ const norm = s => s.toLowerCase().replace(/\s+/g, " ").trim();
 function headingKey(line){
   let s = line.trim().replace(/^#{1,6}\s+/, "");
   for (let i = 0; i < 2; i++) {
-    s = s.replace(/:\s*$/, "");
+    s = s.replace(/[:;]\s*$/, "");
     s = s.replace(/^(\*\*|__|\*|_)(.+)\1$/, "$2").trim();
   }
   return norm(s);
@@ -218,6 +229,7 @@ function parseCard(desc){
     const fence = /^\s*(```|~~~)/.test(line);
     // Headings inside code blocks (for example in the Firmware section) are not treated as headings.
     if (!inFence && !fence) {
+      if (isStopLine(line)) { stopped = true; break; }
       const key = headingKey(line);
       if (LOOKUP.has(key)) { current = LOOKUP.get(key); seen[current]++; continue; }
     }
@@ -228,33 +240,34 @@ function parseCard(desc){
   }
   return { text: chunks.map(c => c.join("\n").trim()), seen, stopped, hasPreamble: preamble.join("").trim() !== "" };
 }
-/* ---------- Trello attachment links -> files in the repo main folder ---------- */
+/* ---------- Trello attachment links -> files in the repo (main folder or a subfolder) ---------- */
 // Captures the URL, attachment id and file name; also drops the link title.
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions
 const TRELLO_FILE = /\]\((https:\/\/(?:api\.)?trello\.com\/1\/cards\/\w+\/attachments\/(\w+)\/(?:previews\/\w+\/)?download\/((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\)/g;
 
-// Subfolder chosen for each attachment, remembered between sessions ("" = main folder).
-// https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
-const getFolder = id => { try { return localStorage.getItem("folder:" + id) || ""; } catch { return ""; } };
-
-// Encodes each folder name (spaces -> %20) and keeps "/" as the separator.
+// Subfolder typed for each attachment, kept in this browser (key = attachment id).
+const FOLDERS_KEY = "readmeFolders";
+let folders = {};
+try { folders = JSON.parse(localStorage.getItem(FOLDERS_KEY)) || {}; } catch {}
+function saveFolders(){ try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)); } catch {} }
+// "\schematic diagram/" -> "schematic diagram"; backslashes become slashes.
+const cleanFolder = f => String(f || "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\.?\/+|\/+$/g, "");
+// Each folder level is URL-encoded, so spaces and accents still make valid links.
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent
-function pathFor(id, name){
-  const parts = getFolder(id).split(/[\\/]+/).map(p => p.trim()).filter(Boolean);
-  return [...parts.map(encodeURIComponent), name].join("/");
-}
+const filePath = (id, name) => { const f = cleanFolder(folders[id]); return f ? f.split("/").map(encodeURIComponent).join("/") + "/" + name : name; };
+
+let currentFiles = new Map();   // attachment id -> { name, url }
 
 function localizeLinks(md){
   // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map
   const files = new Map(), used = new Set();
-  // A bare file name is a relative link to the README's own folder.
+  // A relative path is a link to a file in the README's repo.
   // https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes#relative-links-and-image-paths-in-markdown-files
   // Replacer function: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/replace
   const out = md.replace(TRELLO_FILE, (match, url, id, file) => {
     if (!files.has(id)) {
       // Attachment object (id, fileName, url): https://developer.atlassian.com/cloud/trello/guides/rest-api/object-definitions/
       const original = card.attachments?.find(a => a.id === id);
-      // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent
       const base = original?.fileName ? encodeURIComponent(original.fileName) : file;
       // Different attachments with the same name get -2, -3...
       let name = base;
@@ -262,23 +275,36 @@ function localizeLinks(md){
       used.add(name.toLowerCase());
       files.set(id, { name, url: original?.url || url.replace(/\/previews\/\w+/, "") });
     }
-    return `](${pathFor(id, files.get(id).name)})`;
+    return `](${filePath(id, files.get(id).name)})`;
   });
-  // One download link and one subfolder box per file.
-  // https://developer.mozilla.org/en-US/docs/Web/API/Element/replaceChildren
-  $("files").replaceChildren(...[...files].map(([id, f]) => {
+  currentFiles = files;
+  // Also rename leftover ".webp" alt text, only for the files handled above.
+  // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set
+  const paths = new Map([...files].map(([id, f]) => [filePath(id, f.name), decodeURIComponent(f.name)]));
+  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, path) => paths.has(path) ? `[${paths.get(path)}](${path})` : m);
+}
+
+// The file list with one subfolder field per file. Built only when a card loads, so typing keeps the cursor.
+// https://developer.mozilla.org/en-US/docs/Web/API/Element/replaceChildren
+function renderFiles(){
+  $("files").replaceChildren(...[...currentFiles].map(([id, f]) => {
     const li = document.createElement("li");
-    const link = Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: decodeURIComponent(f.name) });
-    const box = Object.assign(document.createElement("input"), { value: getFolder(id), placeholder: "Subfolder (empty = main folder)" });
-    // "change" fires on Enter or when the field loses focus.
-    // https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/change_event
-    box.onchange = () => { try { localStorage.setItem("folder:" + id, box.value); } catch {} refresh(); };
-    li.append(link, box);
+    const shown = decodeURIComponent(f.name);
+    const link = Object.assign(document.createElement("a"), { href: f.url, target: "_blank", rel: "noopener", textContent: shown });
+    const input = Object.assign(document.createElement("input"), { value: folders[id] || "", placeholder: "Subfolder (empty = next to README.md)" });
+    input.setAttribute("aria-label", "Subfolder for " + shown);
+    const where = document.createElement("small");
+    const showWhere = () => { const fo = cleanFolder(folders[id]); where.textContent = "Save as: " + (fo ? fo + "/" : "") + shown; };
+    input.addEventListener("input", () => {
+      if (cleanFolder(input.value)) folders[id] = input.value; else delete folders[id];
+      saveFolders(); showWhere();
+      $("out").value = buildReadme();   // updates the links; manual edits in the text are replaced
+    });
+    showWhere();
+    li.append(link, input, where);
     return li;
   }));
-  // Rename leftover ".webp" alt text, only for the files handled above.
-  const names = new Map([...files].map(([id, f]) => [pathFor(id, f.name), f.name]));
-  return out.replace(/\[[^\]]*\.webp\]\(([^\s)]+)\)/g, (m, path) => names.has(path) ? `[${decodeURIComponent(names.get(path))}](${path})` : m);
+  if (!currentFiles.size) $("files").innerHTML = '<li class="muted">No Trello attachments linked in this card.</li>';
 }
 /* ---------- building the README ---------- */
 function buildReadme(){
@@ -315,6 +341,7 @@ function refresh(){
   parsed = parseCard(card.desc || "");
   renderStatus();
   $("out").value = buildReadme();
+  renderFiles();
   $("cardTitle").textContent = card.name;
   $("cardLink").href = card.shortUrl; $("cardLink").hidden = false;
 }

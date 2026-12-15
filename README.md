@@ -2,9 +2,15 @@
 
 ## Project description
 
-This section is where one can describe the project, giving details that are worth reading first. Important detail: keep all supporting files (jpg, png, html) in the same folder as this readme.md file.
+This readme.md was created as a result of this repo’s project. All you see below is the result of a well structured Trello card being converted to a readme.md.
+
+\_\__
+
+This section is where one can describe the project, giving details that are worth reading first. Important detail: keep all supporting files (jpg, png, html) in the same folder as this [readme.md](http://readme.md "‌") file.
 
 ![supporting-files-location.png](supporting-files-location.png)
+
+The generator tool does have a field (left side) for you to name an (existing or non-existing) folder where the files will be at.
 
 ## Necessary materials and software
 
@@ -57,9 +63,9 @@ This part gest the testing procedure, initial configurations, etc.
 
 This project is provided for educational and personal use.
 
-If you use or adapt it, a reference is always appreciated 🙂
+If you use or adapt it, a reference is always appreciated.
 
 ## Author
 
-**Clóvis Fritzen**
-[FritzenLab.net](https://fritzenlab.net)
+**Clovis Fritzen**
+[LinkedIn](https://www.linkedin.com/in/clovis-fritzen-5a841220/)
