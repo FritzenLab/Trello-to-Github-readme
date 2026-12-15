@@ -1,8 +1,14 @@
-# This is just a test
+# Project name here
 
 ## Project description
 
-This readme.md was created as a result of this repo’s project. All you see below is the result of a well structured Trello card being converted to a readme.md.
+This [readme.md](http://readme.md "‌") was created as a result of this repo’s project. All you see below is the result of a well structured Trello card being converted to a [readme.md](http://readme.md "‌").
+
+These are the exact section names that have to be present:
+
+![reference.png](reference.png)
+
+![trello-fritzenlab.png](trello-fritzenlab.png)
 
 \_\__
 
@@ -22,7 +28,7 @@ The generator tool does have a field (left side) for you to name an (existing or
 
 You can add pictures and even the Github link here.
 
-![schematic-diagram.png](schematic-diagram/schematic-diagram.png)
+![schematic-diagram.png](schematic-diagram.png)
 
 ## Firmware
 
@@ -67,5 +73,5 @@ If you use or adapt it, a reference is always appreciated.
 
 ## Author
 
-**Clovis Fritzen**
-[LinkedIn](https://www.linkedin.com/in/clovis-fritzen-5a841220/)
+**Clóvis Fritzen**
+[Linkedin](https://www.linkedin.com/in/clovis-fritzen-5a841220/)
